@@ -9,9 +9,9 @@
 @days_short = Peer|Mang|Budh|Jumr|Juma|Hafta|Itw
 @units = d|h|m|s
 @add_today = aaj
-@add_tonight = aaj raat, aaj shaam
+@add_tonight = aaj raat, aaj shaam, aaj sham
 @add_tomorrow = kal
-@add_after_tomorrow = parson, parso
+@add_after_tomorrow = parson, parso, parsoun
 @add_days = peer, pir, somwar | mangal | budh | jumeraat, jumerat, jumraat | jumma, juma | hafta, sanichar | itwar, aitwar, itvaar
 @add_months = jan | feb | mar | apr | may | jun | jul | aug | sep, sept | oct | nov | dec
 @add_joiners = ko, par, bajay, baje
