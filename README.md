@@ -197,7 +197,18 @@ From 0.6.0 on, each release also carries a proof that GitHub built it from this 
 
 ### Keeping the data in another folder
 
-Quit Smooth before changing its data folder. To keep your settings and lists, make a backup, then copy the contents of
+Quit Smooth before changing its data folder. To select a folder for this session, use the leading `--data-dir` option:
+
+```powershell
+.\smooth.exe --data-dir "D:\Smooth Data"
+.\smooth.exe --data-dir "D:\Smooth Data" --quit
+```
+
+A relative path is resolved at launch. The option overrides `SMOOTH_HOME` for this process, its guard and updates; it does not change
+the Windows environment, shortcuts or autostart. Use the same folder when issuing commands to that copy of Smooth, and do not start
+two copies that take over the Windows taskbar. For a persistent choice, use the environment variable below.
+
+To keep your settings and lists, make a backup, then copy the contents of
 `%LOCALAPPDATA%\Smooth` into an empty folder of your choosing. Set the user environment variable `SMOOTH_HOME` to its absolute path.
 For example, in PowerShell:
 
@@ -209,7 +220,7 @@ Sign out and back in so programs started by Windows inherit the variable, then s
 the program is installed. To return to the default folder, quit Smooth, remove the variable, and sign out and back in again.
 Data in the two folders is not merged automatically.
 
-In a folder of your choosing, newly saved clipboard data is not encrypted by Smooth so it may be read on another PC. Existing encrypted
+In a folder of your choosing (either option), newly saved clipboard data is not encrypted by Smooth so it may be read on another PC. Existing encrypted
 data still needs the original Windows account and computer. Keep the folder private, especially when using a shared or removable drive.
 
 Needs Windows 11, on x64 or ARM64. It is made on build 26300 and used on others.
