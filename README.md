@@ -294,6 +294,9 @@ that one, because Google does not want other programs to.
 
 ## Known limits
 
+- Programs that draw their own widgets inside the native Windows taskbar cannot show those widgets in Smooth while it replaces the taskbar.
+  This is different from ordinary notification-area icons, which Smooth can show and pin. To use such a widget, keep the Windows taskbar
+  enabled (for example, start Smooth with `--try`).
 - Virtual desktops and Win+Tab stay with Windows. The island for them presses its shortcuts, which does nothing while a program that runs as
   administrator is in front.
 - Night light has no public interface. Its tile switches it as long as Windows writes it down the way it does today, and
