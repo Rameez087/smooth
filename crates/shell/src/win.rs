@@ -142,6 +142,9 @@ thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
+    /// The windows that lie on the desktop, and whether they are being put there.
+    static DESK: RefCell<Vec<isize>> = const { RefCell::new(vec![]) };
+    static LAYING: Cell<bool> = const { Cell::new(false) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
@@ -292,6 +295,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
             }
             WM_SYSCOMMAND | WM_CLOSE => return LRESULT(0),
+            // A click on a note, or the keyboard going there, must not lift it over the programs.
+            WM_WINDOWPOSCHANGING if on_desktop(h) && !LAYING.get() => {
+                (*(l.0 as *mut WINDOWPOS)).flags |= SWP_NOZORDER;
+                return DefWindowProcW(h, m, w, l);
+            }
             WM_IME_SETCONTEXT => {
                 // We draw the composition string inline; keep only the candidate list window.
                 let flags = l.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize);
@@ -395,6 +403,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 
 pub const CLASS: PCWSTR = w!("SmoothShell");
 const HOST: PCWSTR = w!("SmoothShellHost");
+const DESK_HOST: PCWSTR = w!("SmoothDeskHost");
 /// GUID_ENERGY_SAVER_STATUS of winnt.h: off, on, or on and strict.
 const ENERGY_SAVER: GUID = GUID::from_u128(0x550e8400_e29b_41d4_a716_446655440000);
 
@@ -402,7 +411,7 @@ pub fn register() -> Result<()> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         IDS.set([RegisterWindowMessageW(w!("SHELLHOOK")), RegisterWindowMessageW(w!("TaskbarCreated")), call_message()]);
-        for name in [CLASS, HOST] {
+        for name in [CLASS, HOST, DESK_HOST] {
             let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
             if RegisterClassW(&wc) == 0 {
                 return Err(Error::from_thread());
@@ -536,6 +545,55 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         Ok((id(show), id(input)))
     }
 }
+/// A window of the desktop, hidden for now: below all programs, and one that a click gives the keyboard to. Everything in it is
+/// input, so it has to be exactly as large as what it shows. Its round corners and its shadow are those of Windows.
+pub fn on_desk(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
+    unsafe {
+        use windows::Win32::Graphics::Dwm::*;
+        let hi = GetModuleHandleW(None)?;
+        let n = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW, CLASS, &HSTRING::from(smooth_core::APP), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
+        DESK.with_borrow_mut(|d| d.push(id(n)));
+        let (on, round) = (BOOL(1), DWMWCP_ROUNDSMALL);
+        let _ = DwmSetWindowAttribute(n, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
+        let _ = DwmSetWindowAttribute(n, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
+        Ok(id(n))
+    }
+}
+fn on_desktop(h: HWND) -> bool {
+    DESK.with_borrow(|d| d.contains(&id(h)))
+}
+/// Put the windows of the desktop where they belong, the last one on top.
+pub fn lay() {
+    let all = DESK.with_borrow(Vec::clone);
+    LAYING.set(true);
+    smooth_platform::desktop::lay(&all);
+    LAYING.set(false);
+}
+/// Put one of them on top of the others.
+pub fn on_top_of_desk(h: isize) {
+    DESK.with_borrow_mut(|d| {
+        d.retain(|o| *o != h);
+        d.push(h);
+    });
+    lay();
+}
+pub fn off_desk(h: isize) {
+    DESK.with_borrow_mut(|d| d.retain(|o| *o != h));
+    destroy(h);
+}
+/// The window that stands for the notes of this folder. Only one program may have them.
+pub fn desk_host() -> Result<Option<isize>> {
+    unsafe {
+        if let Ok(h) = FindWindowW(DESK_HOST, &home()) {
+            let _ = PostMessageW(Some(h), call_message(), WPARAM(Call::Quit as usize), LPARAM(0));
+            return Ok(None);
+        }
+        let hi = GetModuleHandleW(None)?;
+        let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, DESK_HOST, &home(), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
+        let _ = ChangeWindowMessageFilterEx(h, IDS.get()[1], MSGFLT_ALLOW, None);
+        Ok(Some(id(h)))
+    }
+}
 fn takes_front(h: HWND) -> bool {
     unsafe { GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 == 0 }
 }
@@ -543,6 +601,9 @@ fn takes_front(h: HWND) -> bool {
 /// click activates, or nothing on the bar could bring another program forward. Windows looks at this before it tells us of
 /// the click.
 fn let_click_take_front(h: HWND) {
+    if on_desktop(h) {
+        return;
+    }
     let wanted = smooth_platform::wins::front_is_locked();
     if wanted != takes_front(h) {
         unsafe { SetWindowLongW(h, GWL_EXSTYLE, GetWindowLongW(h, GWL_EXSTYLE) ^ WS_EX_NOACTIVATE.0 as i32) };
