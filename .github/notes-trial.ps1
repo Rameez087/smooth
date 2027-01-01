@@ -22,17 +22,22 @@ function Shot($name) {
   $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $i = New-Object Drawing.Bitmap $b.Width, $b.Height
   $g = [Drawing.Graphics]::FromImage($i); $g.CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$pwd\seen\$name.png"); $g.Dispose()
+  # In the log too, to look at without a download.
+  $m = New-Object IO.MemoryStream; $i.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
+  $t = [Convert]::ToBase64String($m.ToArray())
+  for ($n = 0; $n -lt $t.Length; $n += 4000) { Write-Host "picture $name $($t.Substring($n, [Math]::Min(4000, $t.Length - $n)))" }
 }
 function Note {
   $h = [IntPtr]::Zero
-  while (($h = [U]::FindWindowEx([IntPtr]::Zero, $h, "SmoothShell", $null)) -ne [IntPtr]::Zero) { if ([U]::IsWindowVisible($h)) { return $h } }
+  while (($h = [U]::FindWindowEx([IntPtr]::Zero, $h, "SmoothShell", [NullString]::Value)) -ne [IntPtr]::Zero) { if ([U]::IsWindowVisible($h)) { return $h } }
 }
 function Press($x, $y) { [U]::SetCursorPos($x, $y) | Out-Null; sleep -m 150; [U]::mouse_event(2, 0, 0, 0, 0); sleep -m 80; [U]::mouse_event(4, 0, 0, 0, 0); sleep -m 300 }
 function Where-Is { $r = New-Object U+R; [U]::GetWindowRect((Note), [ref]$r) | Out-Null; $r }
 
 "--- desktop test"
 Shot before
-& .\trial\desktop-test.exe
+& .\trial\desktop-test.exe | Tee-Object -Variable said
+& .\trial\desktop-test.exe events
 
 "--- the note"
 $env:SMOOTH_HOME = "$pwd\seen\home"
@@ -63,4 +68,5 @@ $p = Start-Process .\trial\smooth.exe --notes -PassThru; sleep 3
 $q = Where-Is; "back at $($q.L),$($q.T)"; Shot again
 Start-Process .\trial\smooth.exe --notes -Wait; sleep 2; "ended by a second start: $($p.HasExited)"
 Get-ChildItem seen\home -Recurse | % { "$($_.Name) $($_.Length)" }
+if ($said -contains 'something failed') { exit 1 }
 exit 0

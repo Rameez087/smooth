@@ -1,7 +1,7 @@
 //! Try out how a window can lie on the desktop: under every program, and still there when Windows shows the desktop.
 //! `cargo run -p smooth-platform --example desktop` checks by itself, in about ten seconds. It shows the desktop once and brings
 //! the windows back. `-- watch` leaves two windows there for ten minutes and prints what happens to them, for what has to be done
-//! by hand: clicks, a restart of Explorer, sleep, another scale, a live wallpaper.
+//! by hand: clicks, a restart of Explorer, sleep, another scale, a live wallpaper. `-- events` prints what Windows tells meanwhile.
 //!
 //! Two ways are compared. The *free* window belongs to nobody. It is put right above the desktop whenever another window comes to
 //! the front, as `smooth_platform::desktop` does it for Smooth.
@@ -15,6 +15,8 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: PCWSTR = w!("SmoothDesktopTrial");
@@ -90,6 +92,47 @@ fn check(what: &str, ok: bool, saw: String) -> bool {
     ok
 }
 
+/// What Windows tells others while it shows the desktop, once with a program in front and once with the desktop in front already.
+fn events(desk: HWND, shell: &IShellDispatch4, x: i32, y: i32) -> Result<()> {
+    unsafe extern "system" fn hear(_: HWINEVENTHOOK, e: u32, h: HWND, object: i32, child: i32, _: u32, ms: u32) {
+        if matches!(object, 0 | -4) && child == 0 {
+            println!("  {ms} {e:#06x} {h:?} {} object {object}", class(h));
+        }
+    }
+    let order = || unsafe {
+        let (mut h, mut all) = (GetTopWindow(None).ok(), vec![]);
+        while let Some(w) = h {
+            if IsWindowVisible(w).as_bool() {
+                let top = if GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 { "^" } else { "" };
+                all.push(format!("{top}{}{}", say(w), if IsIconic(w).as_bool() { " (small)" } else { "" }));
+            }
+            h = GetWindow(w, GW_HWNDNEXT).ok();
+        }
+        println!("  order: {}; front: {}", all.join(" > "), say(GetForegroundWindow()));
+    };
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let app = CreateWindowExW(WS_EX_APPWINDOW, CLASS, w!("Smooth trial"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, x - 40, y - 30, 330, 470, None, None, Some(hi.into()), None)?;
+        let hook = SetWinEventHook(1, 0x80ff, None, Some(hear), 0, 0, WINEVENT_OUTOFCONTEXT);
+        for (what, front) in [("a program is in front", app), ("the desktop is in front", desk)] {
+            println!("{what}");
+            smooth_platform::util::foreground(front);
+            pump(600);
+            order();
+            println!("show the desktop");
+            shell.ToggleDesktop()?;
+            pump(1500);
+            order();
+            println!("and back");
+            shell.ToggleDesktop()?;
+            pump(1500);
+            order();
+        }
+        let _ = UnhookWinEvent(hook);
+        DestroyWindow(app)
+    }
+}
+
 fn main() -> Result<()> {
     unsafe {
         use windows::Win32::System::Com::*;
@@ -99,6 +142,7 @@ fn main() -> Result<()> {
         let hi = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: CLASS, hbrBackground: CreateSolidBrush(COLORREF(0x9fe3fb)), ..Default::default() });
 
+        let shell: IShellDispatch4 = CoCreateInstance(&Shell, None, CLSCTX_ALL)?;
         let Some(desk) = desktop::icons().map(hwnd) else {
             println!("no desktop with icons was found, so there is nothing to lie on");
             return Ok(());
@@ -130,6 +174,10 @@ fn main() -> Result<()> {
             return Ok(());
         }
 
+        if std::env::args().nth(1).as_deref() == Some("events") {
+            return events(desk, &shell, x, y);
+        }
+
         let mut ok = true;
         let spots = [("free", free, y), ("owned", owned, y + SIZE.1 + 40)];
         // An ordinary program over both.
@@ -148,7 +196,6 @@ fn main() -> Result<()> {
             ok &= check(&format!("{name}: the program still covers it after a click on the desktop"), seen == app, say(seen));
         }
         // What Win+D does.
-        let shell: windows::Win32::UI::Shell::IShellDispatch4 = CoCreateInstance(&windows::Win32::UI::Shell::Shell, None, CLSCTX_ALL)?;
         shell.ToggleDesktop()?;
         pump(1500);
         for (name, h, y) in spots {

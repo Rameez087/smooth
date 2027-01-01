@@ -18,6 +18,13 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: trial-${{ github.sha }}
+          restore-keys: trial-
       - run: cargo build --release --locked -p smooth-shell
       - run: cargo build --release --locked -p smooth-platform --example desktop
       - name: Collect the programs
@@ -34,7 +41,6 @@ jobs:
           path: trial
       - name: What happens on a real desktop
         shell: pwsh
-        continue-on-error: true
         timeout-minutes: 5
         run: .github\notes-trial.ps1
       - uses: actions/upload-artifact@v4
