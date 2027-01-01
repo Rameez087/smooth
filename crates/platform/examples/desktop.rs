@@ -196,21 +196,27 @@ fn main() -> Result<()> {
             ok &= check(&format!("{name}: the program still covers it after a click on the desktop"), seen == app, say(seen));
         }
         // What Win+D does.
-        shell.ToggleDesktop()?;
-        pump(1500);
-        for (name, h, y) in spots {
-            let seen = at(x + 20, y + 20);
-            ok &= check(&format!("{name}: it is there when the desktop is shown"), seen == h, say(seen));
-            let seen = at(x - 15, y + 20);
-            ok &= check(&format!("{name}: beside it the desktop gets the clicks"), is_desktop(seen), say(seen));
-        }
-        shell.ToggleDesktop()?;
-        pump(1500);
-        ok &= check("the program is back", !IsIconic(app).as_bool() && IsWindowVisible(app).as_bool(), "it minimised".into());
-        for (name, h, y) in spots {
-            let seen = at(x + 20, y + 20);
-            ok &= check(&format!("{name}: and covers it again"), seen == app, say(seen));
-            ok &= check(&format!("{name}: it is still there"), IsWindow(Some(h)).as_bool(), "it was destroyed".into());
+        for (front, when) in [(desk, "from the desktop"), (app, "from a program")] {
+            smooth_platform::util::foreground(front);
+            pump(600);
+            shell.ToggleDesktop()?;
+            pump(1500);
+            for (name, h, y) in spots {
+                let seen = at(x + 20, y + 20);
+                ok &= check(&format!("{name}: it is there when the desktop is shown {when}"), seen == h, say(seen));
+                let top = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+                ok &= check(&format!("{name}: but does not stay on top"), !top, "that it does".into());
+                let seen = at(x - 15, y + 20);
+                ok &= check(&format!("{name}: beside it the desktop gets the clicks"), is_desktop(seen), say(seen));
+            }
+            shell.ToggleDesktop()?;
+            pump(1500);
+            ok &= check("the program is back", !IsIconic(app).as_bool() && IsWindowVisible(app).as_bool(), "it minimised".into());
+            for (name, h, y) in spots {
+                let seen = at(x + 20, y + 20);
+                ok &= check(&format!("{name}: and covers it again"), seen == app, say(seen));
+                ok &= check(&format!("{name}: it is still there"), IsWindow(Some(h)).as_bool(), "it was destroyed".into());
+            }
         }
         FREE.set(0);
         for h in [app, free, owned] {

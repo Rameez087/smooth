@@ -1,7 +1,8 @@
 //! The place right above the desktop: over its icons, and under every program.
 //!
 //! Windows has no such layer. What it does have is an order of windows, and the desktop is one of them: mostly the last, but "show
-//! desktop" lifts it over the others. So what is to lie on it is put right above it again whenever another window comes to the front.
+//! desktop" lifts it over the others. So what is to lie on it is put right above it again whenever another window comes to the front,
+//! and whenever the order changes while the desktop is in front: it is lifted only after it came there, or was there already.
 //! Nothing is made a child of the desktop or owned by it. Explorer would then share its input with us, wait for us and we for it, and
 //! take our windows along when it ends.
 use crate::util::{hwnd, id};
@@ -48,22 +49,31 @@ pub fn lay(ours: &[isize]) {
     if seen == ours {
         return;
     }
-    // Behind a window that stays on top ours would stay there too.
-    let after = next.filter(|h| unsafe { GetWindowLongW(*h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0).unwrap_or(HWND_TOP);
-    ours.iter().for_each(|h| put(*h, after));
+    match next.filter(|h| unsafe { GetWindowLongW(*h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0) {
+        Some(next) => ours.iter().for_each(|h| put(*h, next)),
+        // The desktop is shown. Behind a window that stays on top ours would stay there too, and to the top of the others Windows
+        // lets only the program in front. Who no longer stays on top gets there as well.
+        None => ours.iter().for_each(|h| [HWND_TOPMOST, HWND_NOTOPMOST].into_iter().for_each(|to| put(*h, to))),
+    }
 }
 
 thread_local! {
     static HEARS: Cell<Option<fn()>> = const { Cell::new(None) };
 }
-/// Calls `f` whenever another window comes to the front, on this thread, which has to take messages.
+/// Calls `f` whenever the windows of the desktop may have to be put right again, on this thread, which has to take messages.
 pub fn watch_front(f: fn()) {
-    unsafe extern "system" fn hook(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    unsafe extern "system" fn hook(_: HWINEVENTHOOK, e: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
+        // The order of all windows is that of the children of the one behind them.
+        if e == EVENT_OBJECT_REORDER && (h != unsafe { GetDesktopWindow() } || !is_desktop(id(unsafe { GetForegroundWindow() }))) {
+            return;
+        }
         if let Some(f) = HEARS.get() {
             f();
         }
     }
     if HEARS.replace(Some(f)).is_none() {
-        unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT) };
+        for e in [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_REORDER] {
+            unsafe { SetWinEventHook(e, e, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | (WINEVENT_SKIPOWNPROCESS * (e == EVENT_OBJECT_REORDER) as u32)) };
+        }
     }
 }

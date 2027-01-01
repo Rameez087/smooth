@@ -13,6 +13,7 @@ public static class U {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(P p);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
   public struct R { public int L, T, Right, B; } public struct P { public int X, Y; }
   public static string At(int x, int y) { var s = new StringBuilder(99); GetClassName(WindowFromPoint(new P{X=x,Y=y}), s, 99); return s.ToString(); }
 }
@@ -37,9 +38,11 @@ function Where-Is { $r = New-Object U+R; [U]::GetWindowRect((Note), [ref]$r) | O
 "--- desktop test"
 Shot before
 & .\trial\desktop-test.exe | Tee-Object -Variable said
-& .\trial\desktop-test.exe events
 
 "--- the note"
+# What runs this has a window of its own, which is in the way.
+$t = [U]::FindWindowEx([IntPtr]::Zero, [IntPtr]::Zero, "CASCADIA_HOSTING_WINDOW_CLASS", [NullString]::Value)
+if ($t -ne [IntPtr]::Zero) { [U]::ShowWindow($t, 6) | Out-Null }
 $env:SMOOTH_HOME = "$pwd\seen\home"
 $p = Start-Process .\trial\smooth.exe --notes -PassThru
 sleep 3
