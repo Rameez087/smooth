@@ -1,4 +1,4 @@
-//! A single-line text field without the drawing. Positions count characters, not bytes.
+//! A text field without the drawing, of one line or of many. Positions count characters, not bytes.
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Preedit {
@@ -16,6 +16,8 @@ pub struct TextBox {
     pub anchor: usize,
     /// Active input-method composition, not yet committed to `text`.
     pub preedit: Option<Preedit>,
+    /// It may have several lines, as a note has.
+    pub lines: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,7 +56,11 @@ fn joined(c: &[char], i: usize) -> bool {
 impl TextBox {
     pub fn new(text: &str) -> Self {
         let n = text.chars().count();
-        Self { text: text.into(), caret: n, anchor: n, preedit: None }
+        Self { text: text.into(), caret: n, anchor: n, preedit: None, lines: false }
+    }
+    /// One for several lines.
+    pub fn page(text: &str) -> Self {
+        Self { lines: true, ..Self::new(&text.replace("\r\n", "\n").replace('\r', "\n")) }
     }
     pub fn len(&self) -> usize {
         self.text.chars().count()
@@ -66,7 +72,7 @@ impl TextBox {
         self.preedit.as_ref().is_some_and(|p| !p.text.is_empty())
     }
     pub fn set(&mut self, text: &str) {
-        *self = Self::new(text);
+        *self = if self.lines { Self::page(text) } else { Self::new(text) };
     }
     pub fn selection(&self) -> (usize, usize) {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
@@ -104,6 +110,14 @@ impl TextBox {
     fn clean_line(s: &str) -> String {
         s.trim_end_matches(['\r', '\n']).replace("\r\n", " ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
     }
+    /// Line breaks and tabs stay in a page, and whoever pastes a whole book gets the beginning of it.
+    fn clean(&self, s: &str) -> (String, usize) {
+        if !self.lines {
+            // Nothing that is typed here is longer; a whole log pasted by mistake is.
+            return (Self::clean_line(s), 2000);
+        }
+        (s.replace("\r\n", "\n").chars().map(|c| if c == '\r' { '\n' } else { c }).filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect(), 20_000)
+    }
     /// Update the inline input-method composition. An empty string clears it. A selection is only covered by it:
     /// it goes when the text is committed, and is back when the composition is cancelled.
     pub fn set_preedit(&mut self, s: &str, cursor: usize) {
@@ -133,12 +147,10 @@ impl TextBox {
         self.preedit = None;
     }
     pub fn insert(&mut self, s: &str) {
-        // One line only: pasted line breaks become spaces.
-        let clean = Self::clean_line(s);
+        // In one line, pasted line breaks become spaces.
+        let (clean, most) = self.clean(s);
         let (a, b) = self.selection();
-        // Nothing that is typed here is longer; a whole log pasted by mistake is.
-        const MOST: usize = 2000;
-        let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
+        let clean: String = clean.chars().take(most.saturating_sub(self.len() - (b - a))).collect();
         self.replace(a, b, &clean);
     }
     fn to(&self, m: Move) -> usize {
@@ -147,8 +159,9 @@ impl TextBox {
         match m {
             Move::Left => (0..i).rev().find(|&i| !joined(&c, i)).unwrap_or(0),
             Move::Right => (i + 1..c.len()).find(|&i| !joined(&c, i)).unwrap_or(c.len()),
-            Move::Start => 0,
-            Move::End => c.len(),
+            // Of its line; the whole text is one where there are no others.
+            Move::Start => c[..i].iter().rposition(|&c| c == '\n').map_or(0, |n| n + 1),
+            Move::End => c[i..].iter().position(|&c| c == '\n').map_or(c.len(), |n| i + n),
             Move::WordLeft => {
                 while i > 0 && c[i - 1].is_whitespace() {
                     i -= 1;
@@ -209,6 +222,45 @@ impl TextBox {
     }
 }
 
+/// What a text was before, step by step. Letters typed one after the other are one step, and so are those taken away.
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    back: Vec<TextBox>,
+    ahead: Vec<TextBox>,
+    /// What the last step did: one letter more or less, and where the caret was behind it.
+    run: Option<(bool, usize)>,
+}
+impl History {
+    const MOST: usize = 200;
+    /// Call it after a change, with the text from before.
+    pub fn note(&mut self, was: TextBox, now: &TextBox) {
+        if was.text == now.text {
+            return;
+        }
+        let (a, b) = (was.len(), now.len());
+        let plain = was.caret == was.anchor && a.abs_diff(b) == 1;
+        // A word is a step of its own, or a whole note would be gone at once.
+        let word = b > a && now.text.chars().nth(now.caret.wrapping_sub(1)).is_some_and(char::is_whitespace);
+        let goes_on = plain && !word && self.run == Some((b > a, was.caret));
+        self.run = (plain && !word).then_some((b > a, now.caret));
+        self.ahead.clear();
+        if !goes_on {
+            self.back.push(TextBox { preedit: None, ..was });
+            if self.back.len() > Self::MOST {
+                self.back.remove(0);
+            }
+        }
+    }
+    /// Go back a step, or forward again. Says whether there was one.
+    pub fn step(&mut self, t: &mut TextBox, back: bool) -> bool {
+        let (from, to) = if back { (&mut self.back, &mut self.ahead) } else { (&mut self.ahead, &mut self.back) };
+        let Some(then) = from.pop() else { return false };
+        to.push(TextBox { preedit: None, ..std::mem::replace(t, then) });
+        self.run = None;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +292,54 @@ mod tests {
         assert_eq!(t.text, "one 3");
         t.insert("a\r\nb");
         assert_eq!(t.text, "one a b3");
+    }
+    #[test]
+    fn a_page_has_lines() {
+        let mut t = TextBox::page("one\r\ntwo\rthree");
+        assert_eq!((t.text.as_str(), t.caret), ("one\ntwo\nthree", 13));
+        t.place(5, false);
+        t.go(Move::Start, false);
+        assert_eq!(t.caret, 4);
+        t.go(Move::End, true);
+        assert_eq!(t.selected(), "two");
+        t.insert("a\r\n\tb\u{7}");
+        assert_eq!(t.text, "one\na\n\tb\nthree");
+        // Backspace at the start of a line joins it with the one before.
+        t.go(Move::Start, false);
+        t.delete(Move::Left);
+        assert_eq!(t.text, "one\na\tb\nthree");
+        t.set("x\ny");
+        t.insert("\n");
+        assert_eq!((t.text.as_str(), t.lines), ("x\ny\n", true), "it stays a page");
+        t.insert(&"z".repeat(30_000));
+        assert_eq!(t.len(), 20_000);
+    }
+    #[test]
+    fn steps_back_and_forward() {
+        let (mut t, mut h) = (TextBox::page(""), History::default());
+        let type_in = |t: &mut TextBox, h: &mut History, s: &str| {
+            for c in s.chars() {
+                let was = t.clone();
+                t.insert(&c.to_string());
+                h.note(was, t);
+            }
+        };
+        type_in(&mut t, &mut h, "buy milk");
+        let was = t.clone();
+        t.select_all();
+        t.delete(Move::Left);
+        h.note(TextBox { anchor: 0, ..was }, &t);
+        assert!(h.step(&mut t, true));
+        assert_eq!(t.text, "buy milk");
+        assert!(h.step(&mut t, true));
+        assert_eq!(t.text, "buy ", "a word at a time");
+        assert!(h.step(&mut t, false) && h.step(&mut t, false) && !h.step(&mut t, false));
+        assert_eq!(t.text, "");
+        assert!(h.step(&mut t, true));
+        type_in(&mut t, &mut h, "s");
+        assert!(!h.step(&mut t, false), "whoever writes on cannot go forward");
+        while h.step(&mut t, true) {}
+        assert_eq!(t.text, "");
     }
     #[test]
     fn an_emoji_is_one_sign() {

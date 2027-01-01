@@ -1,7 +1,7 @@
 //! A small vocabulary for drawing interface: rounded boxes, text, icons, rings, charts.
 //! All coordinates are device-independent pixels.
 use crate::gfx::Gfx;
-use crate::reading::{reads_rtl, shown};
+use crate::reading::{reads_rtl, shown, starts_rtl};
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
@@ -282,6 +282,54 @@ impl Shared {
         }
         all
     }
+    /// A whole page of what somebody types, broken into lines of this width.
+    fn page(&self, t: &Page) -> Result<IDWriteTextLayout> {
+        unsafe {
+            let f = self.format(t.size, t.weight, Align::Left, true, false, starts_rtl(t.text))?;
+            let l = self.dwrite.CreateTextLayout(&t.text.encode_utf16().collect::<Vec<_>>(), &f, t.width.max(1.0), 1e6)?;
+            l.SetTrimming(&DWRITE_TRIMMING::default(), None)?;
+            l.SetTypography(&self.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX })?;
+            Ok(l)
+        }
+    }
+    pub fn page_height(&self, t: &Page) -> f32 {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        self.page(t).and_then(|l| unsafe { l.GetMetrics(&mut m) }).map_or(0.0, |_| m.height)
+    }
+    /// Where the caret stands behind so many characters of a page, as a box without any width.
+    pub fn page_caret(&self, t: &Page, at: usize) -> Rect {
+        let units = t.text.chars().take(at).map(char::len_utf16).sum::<usize>() as u32;
+        let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+        match self.page(t).and_then(|l| unsafe { l.HitTestTextPosition(units, false, &mut x, &mut y, &mut m) }) {
+            Ok(()) => rect(x, y, 0.0, m.height),
+            Err(_) => rect(0.0, 0.0, 0.0, t.size * 1.33),
+        }
+    }
+    /// Which character of a page is at a point of it.
+    pub fn page_at(&self, t: &Page, (x, y): (f32, f32)) -> usize {
+        let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
+        if self.page(t).and_then(|l| unsafe { l.HitTestPoint(x, y, &mut trail, &mut inside, &mut m) }).is_err() {
+            return 0;
+        }
+        let before = chars_in(t.text, m.textPosition as usize);
+        // Behind the end of a line is still on that line, and not at the start of the next.
+        if !trail.as_bool() || t.text.chars().nth(before) == Some('\n') {
+            return before;
+        }
+        chars_in(t.text, (m.textPosition + m.length) as usize)
+    }
+    /// The boxes around the characters from `from` to `to` of a page, at least one for each line.
+    pub fn page_pieces(&self, t: &Page, (from, to): (usize, usize)) -> Vec<Rect> {
+        let units = |n: usize| t.text.chars().take(n).map(char::len_utf16).sum::<usize>();
+        let (at, end) = (units(from), units(to));
+        let Some(l) = self.page(t).ok().filter(|_| at < end) else { return vec![] };
+        let mut found = vec![DWRITE_HIT_TEST_METRICS::default(); end - at + 1];
+        let mut n = 0;
+        if unsafe { l.HitTestTextRange(at as u32, (end - at) as u32, 0.0, 0.0, Some(&mut found), &mut n) }.is_err() {
+            return vec![];
+        }
+        found.iter().take(n as usize).map(|m| rect(m.left, m.top, m.width, m.height)).collect()
+    }
     /// Which character of a typed line is at `x`, counted from its left edge.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32, rtl: bool) -> usize {
         unsafe {
@@ -294,15 +342,29 @@ impl Shared {
                 return 0;
             }
             let u16s = m.textPosition as usize + if trail.as_bool() { m.length as usize } else { 0 };
-            let mut n = 0;
-            text.chars()
-                .take_while(|c| {
-                    n += c.len_utf16();
-                    n <= u16s
-                })
-                .count()
+            chars_in(text, u16s)
         }
     }
+}
+
+/// How many whole characters there are in so many units of UTF-16.
+fn chars_in(text: &str, units: usize) -> usize {
+    let mut n = 0;
+    text.chars()
+        .take_while(|c| {
+            n += c.len_utf16();
+            n <= units
+        })
+        .count()
+}
+
+/// A text of many lines, and how it is set.
+#[derive(Clone, Copy, Debug)]
+pub struct Page<'a> {
+    pub text: &'a str,
+    pub size: f32,
+    pub weight: u16,
+    pub width: f32,
 }
 
 /// An image in main memory; uploaded once per device.
@@ -582,6 +644,11 @@ impl<'a> Painter<'a> {
             let clip = if rtl || l.SetMaxWidth(w + 1000.0).is_err() { D2D1_DRAW_TEXT_OPTIONS_NONE } else { D2D1_DRAW_TEXT_OPTIONS_CLIP };
             self.dc.DrawTextLayout(v2(at.x, at.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | clip);
         }
+    }
+    /// A page of what somebody has typed, laid out just as `page_caret` and the others see it.
+    pub fn page(&self, t: &Page, x: f32, y: f32, col: Color) {
+        let (Some(b), Ok(l)) = (self.brush(col), self.gfx.shared.page(t)) else { return };
+        unsafe { self.dc.DrawTextLayout(v2(x, y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) }
     }
     pub fn measure(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.gfx.shared.measured(s, size, weight, None, self.zero()).0
