@@ -1,0 +1,56 @@
+# Only for trying out the notes on the desktop. Not meant for upstream.
+name: notes trial
+on:
+  push:
+    branches: [feat/desktop-notes]
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings -Ctarget-feature=+crt-static
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo build --release --locked -p smooth-shell
+      - run: cargo build --release --locked -p smooth-platform --example desktop
+      - name: Collect the programs
+        shell: pwsh
+        run: |
+          mkdir trial | Out-Null
+          copy target\release\smooth.exe trial\
+          copy target\release\examples\desktop.exe trial\desktop-test.exe
+          "@echo off`r`nrem Starts the notes. Once more ends them.`r`nstart `"`" `"%~dp0smooth.exe`" --notes`r`n" | Set-Content -NoNewline trial\notes.cmd
+          "@echo off`r`n`"%~dp0desktop-test.exe`"`r`npause`r`n" | Set-Content -NoNewline trial\desktop-test.cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smooth-notes-trial
+          path: trial
+      - name: What happens on a real desktop
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 5
+        run: .github\notes-trial.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: what-was-seen
+          path: seen
+          if-no-files-found: ignore
+
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked --keep-going
+      - run: cargo test --workspace --locked
